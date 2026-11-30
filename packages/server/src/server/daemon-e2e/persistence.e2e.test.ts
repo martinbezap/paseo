@@ -131,6 +131,42 @@ describe("daemon E2E - persistence", () => {
       rmSync(paseoHomeRoot, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("a finished agent reports its last usage after the daemon restarts", async () => {
+    const cwd = tmpCwd();
+    const paseoHomeRoot = mkdtempSync(path.join(tmpdir(), "paseo-home-root-"));
+    try {
+      await ctx.cleanup();
+      ctx = await createDaemonTestContext({ paseoHomeRoot, cleanup: false });
+      const agent = await ctx.client.createAgent({
+        provider: "codex",
+        cwd,
+        title: "Usage restart agent",
+        modeId: "full-access",
+      });
+      await ctx.client.sendMessage(agent.id, "Say 'done' and nothing else");
+      const finished = await ctx.client.waitForFinish(agent.id, 5_000);
+      expect(finished.status).toBe("idle");
+      const usageBeforeRestart = finished.final?.lastUsage;
+      expect(usageBeforeRestart).toBeDefined();
+
+      await ctx.cleanup();
+      ctx = await createDaemonTestContext({ paseoHomeRoot, cleanup: false });
+
+      const stored = await ctx.client.fetchAgent(agent.id);
+      expect(stored?.agent.lastUsage).toEqual(usageBeforeRestart);
+
+      await ctx.client.refreshAgent(agent.id);
+      const reopened = await ctx.client.fetchAgent(agent.id);
+      expect(reopened?.agent.status).toBe("idle");
+      expect(reopened?.agent.lastUsage).toEqual(usageBeforeRestart);
+    } finally {
+      await ctx.cleanup();
+      cleaned = true;
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(paseoHomeRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 function extractAssistantText(queue: SessionOutboundMessage[], agentId: string): string {

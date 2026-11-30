@@ -496,6 +496,58 @@ describe("AgentManager provider switching", () => {
     expect(delivered2).not.toContain("<chat-history-summary>");
   });
 
+  it("resumes a crash-recovered switch target without the source provider's usage", async () => {
+    const { cwd, manager, storage, timeline, logger, claude } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    await runAndWaitIdle(manager, created.id, "Before crash", "msg-1");
+    const claudeUsage = { inputTokens: 900, outputTokens: 40, contextWindowUsedTokens: 940 };
+    claude.createdSessions[0]!.emit({
+      type: "usage_updated",
+      provider: "claude",
+      usage: claudeUsage,
+    });
+    await manager.closeAgent(created.id);
+    expect((await storage.get(created.id))?.lastUsage).toEqual(claudeUsage);
+
+    const scope = { agentId: created.id };
+    const targetPersistence = { provider: "codex", sessionId: "codex-target" };
+    const context = { includedItems: 2, truncated: false, charCount: 80, budgetChars: 100_000 };
+    const intent = await timeline.beginProviderSwitch(scope, {
+      messageId: "msg-crash-sw",
+      fromProvider: "claude",
+      fromPersistence: { provider: "claude", sessionId: "claude-sess-1" },
+      fromModel: "claude-model",
+      toProvider: "codex",
+      toConfig: { model: "gpt-5.4", modeId: "auto" },
+      targetPersistence,
+      context,
+    });
+    await timeline.commitProviderSwitch(scope, intent.id, {
+      markerEntry: {
+        provider: "codex",
+        item: {
+          type: "provider_switch",
+          fromProvider: "claude",
+          toProvider: "codex",
+          fromModel: "claude-model",
+          toModel: "gpt-5.4",
+          fromSessionId: "claude-sess-1",
+          toSessionId: "codex-target",
+          context,
+        },
+      },
+      targetPersistence,
+    });
+
+    const loaded = await ensureAgentLoaded(created.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    expect(loaded.persistence).toEqual(expect.objectContaining(targetPersistence));
+    expect(loaded.lastUsage).toBeUndefined();
+  });
+
   it("re-injects fresh pre-switch context after rewinding turn 1 and after a rejected turn 1, and prevents <chat-history-summary> leak on early echo race", async () => {
     const { cwd, manager, timeline, codex } = createHarness();
     // Simulate early echo race (provider echoes user_message before startTurn resolves!)
